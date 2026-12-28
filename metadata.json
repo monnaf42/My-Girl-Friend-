@@ -1,0 +1,6 @@
+{
+  "name": "Monnaf AI",
+  "description": "Monnaf AI Companion — Multilingual Bangla and English AI assistant with Premika, Doctor, Teacher, and Account Helper personas, voice chat, and TTS.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,304 @@
+package com.example.data
+
+import android.util.Log
+import com.google.firebase.Firebase
+import com.google.firebase.ai.GenerativeModel
+import com.google.firebase.ai.ai
+import com.google.firebase.ai.type.Content
+import com.google.firebase.ai.type.QuotaExceededException
+import com.google.firebase.ai.type.RequestTimeoutException
+import com.google.firebase.ai.type.ServerException
+import com.google.firebase.ai.type.ThinkingLevel
+import com.google.firebase.ai.type.content
+import com.google.firebase.ai.type.generationConfig
+import com.google.firebase.ai.type.thinkingConfig
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.BufferedReader
+import java.io.InputStreamReader
+import java.util.concurrent.TimeUnit
+
+private const val TAG = "GeminiService"
+private const val PRIMARY_MODEL = "gemini-4-hydrogen"
+private const val FALLBACK_MODEL = "gemini-3.5-flash-lite"
+private const val REST_MODEL = "gemini-3.5-flash-lite"
+private const val PRIMARY_TIMEOUT_MS = 25_000L
+private const val FALLBACK_TIMEOUT_MS = 35_000L
+
+private val TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:429|503|504)\\b")
+private val NON_TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:400|401|403)\\b")
+private val TRANSIENT_SERVER_ERROR_PHRASES = listOf(
+    "unavailable",
+    "overloaded",
+    "high demand",
+    "resource exhausted",
+    "resource_exhausted",
+    "quota",
+    "rate limit",
+    "too many requests",
+    "deadline exceeded"
+)
+
+class GeminiService {
+
+    private val okHttpClient by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(60, TimeUnit.SECONDS)
+            .writeTimeout(15, TimeUnit.SECONDS)
+            .build()
+    }
+
+    private fun createFirebaseModel(
+        modelName: String,
+        level: ThinkingLevel,
+        systemInstruction: String
+    ): GenerativeModel = Firebase.ai.generativeModel(
+        modelName = modelName,
+        generationConfig = generationConfig {
+            thinkingConfig = thinkingConfig {
+                thinkingLevel = level
+            }
+        },
+        systemInstruction = content { text(systemInstruction) }
+    )
+
+    private fun isTransientAiFailure(e: Exception): Boolean {
+        if (e is RequestTimeoutException || e is QuotaExceededException) {
+            return true
+        }
+        if (e is ServerException) {
+            val message = e.message.orEmpty().lowercase()
+            if ("app check" in message || NON_TRANSIENT_HTTP_STATUS_REGEX.containsMatchIn(message)) {
+                return false
+            }
+            return TRANSIENT_HTTP_STATUS_REGEX.containsMatchIn(message) ||
+                TRANSIENT_SERVER_ERROR_PHRASES.any { phrase -> phrase in message }
+        }
+        return false
+    }
+
+    suspend fun streamReply(
+        persona: CompanionPersona,
+        languagePreference: LanguagePreference,
+        history: List<ChatMessage>,
+        userMessage: String,
+        customApiKey: String,
+        voiceModeHint: Boolean = false,
+        onPartialText: (String) -> Unit
+    ): Result<String> {
+        val systemInstruction = buildSystemInstruction(persona, languagePreference, voiceModeHint)
+
+        return if (customApiKey.isNotBlank()) {
+            streamViaCustomKey(
+                apiKey = customApiKey,
+                systemInstruction = systemInstruction,
+                history = history,
+                userMessage = userMessage,
+                onPartialText = onPartialText
+            )
+        } else {
+            streamViaFirebaseAi(
+                systemInstruction = systemInstruction,
+                history = history,
+                userMessage = userMessage,
+                onPartialText = onPartialText
+            )
+        }
+    }
+
+    private fun buildSystemInstruction(
+        persona: CompanionPersona,
+        languagePreference: LanguagePreference,
+        voiceModeHint: Boolean
+    ): String = buildString {
+        append(persona.systemPrompt)
+        when (languagePreference) {
+            LanguagePreference.BANGLA -> append("\n- Preferred language: Respond primarily in warm, simple Bangla (বাংলা) unless the user clearly writes in English.")
+            LanguagePreference.ENGLISH -> append("\n- Preferred language: Respond primarily in simple English unless the user clearly writes in Bangla.")
+            LanguagePreference.AUTO -> append("\n- Language mirroring: Always match the language the user just used (Bangla for Bangla, English for English).")
+        }
+        if (voiceModeHint) {
+            append("\n- Live Voice Style: Reply in natural, spoken sentences (1-3 short sentences max). Avoid heavy Markdown symbols, code blocks, or tables so your voice sounds natural and sweet.")
+        }
+    }
+
+    private suspend fun streamViaFirebaseAi(
+        systemInstruction: String,
+        history: List<ChatMessage>,
+        userMessage: String,
+        onPartialText: (String) -> Unit
+    ): Result<String> {
+        val primary = createFirebaseModel(PRIMARY_MODEL, ThinkingLevel.LOW, systemInstruction)
+        val fallback = createFirebaseModel(FALLBACK_MODEL, ThinkingLevel.MINIMAL, systemInstruction)
+        val firebaseHistory: List<Content> = history.map { msg ->
+            content(role = if (msg.isUser) "user" else "model") {
+                text(msg.content)
+            }
+        }
+
+        suspend fun runStream(model: GenerativeModel): String {
+            val chat = model.startChat(history = firebaseHistory)
+            val buffer = StringBuilder()
+            chat.sendMessageStream(userMessage).collect { chunk ->
+                val delta = chunk.text
+                if (!delta.isNullOrEmpty()) {
+                    buffer.append(delta)
+                    onPartialText(buffer.toString())
+                }
+            }
+            return buffer.toString()
+        }
+
+        return try {
+            val text = try {
+                withTimeout(PRIMARY_TIMEOUT_MS) { runStream(primary) }
+            } catch (e: TimeoutCancellationException) {
+                currentCoroutineContext().ensureActive()
+                Log.w(TAG, "Primary model timed out; falling back to $FALLBACK_MODEL", e)
+                withTimeout(FALLBACK_TIMEOUT_MS) { runStream(fallback) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (!isTransientAiFailure(e)) throw e
+                Log.w(TAG, "Primary model transient failure; falling back to $FALLBACK_MODEL", e)
+                withTimeout(FALLBACK_TIMEOUT_MS) { runStream(fallback) }
+            }
+
+            if (text.isNotBlank()) {
+                Result.success(text.trim())
+            } else {
+                Result.failure(IllegalStateException("Gemini returned an empty response. Please try again."))
+            }
+        } catch (e: TimeoutCancellationException) {
+            Log.e(TAG, "Streaming timed out after fallback", e)
+            Result.failure(IllegalStateException("Response timed out. Please check your connection and try again."))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e(TAG, "Firebase AI streaming failed", e)
+            Result.failure(IllegalStateException(e.localizedMessage ?: "Could not reach Gemini AI."))
+        }
+    }
+
+    private suspend fun streamViaCustomKey(
+        apiKey: String,
+        systemInstruction: String,
+        history: List<ChatMessage>,
+        userMessage: String,
+        onPartialText: (String) -> Unit
+    ): Result<String> = withContext(Dispatchers.IO) {
+        try {
+            val contentsArray = JSONArray()
+            history.forEach { msg ->
+                contentsArray.put(
+                    JSONObject().apply {
+                        put("role", if (msg.isUser) "user" else "model")
+                        put("parts", JSONArray().put(JSONObject().put("text", msg.content)))
+                    }
+                )
+            }
+            contentsArray.put(
+                JSONObject().apply {
+                    put("role", "user")
+                    put("parts", JSONArray().put(JSONObject().put("text", userMessage)))
+                }
+            )
+
+            val payload = JSONObject().apply {
+                put(
+                    "system_instruction",
+                    JSONObject().put("parts", JSONArray().put(JSONObject().put("text", systemInstruction)))
+                )
+                put("contents", contentsArray)
+                put(
+                    "generationConfig",
+                    JSONObject().apply {
+                        put("temperature", 0.75)
+                    }
+                )
+            }
+
+            val url = "https://generativelanguage.googleapis.com/v1beta/models/$REST_MODEL:streamGenerateContent?alt=sse&key=$apiKey"
+            val request = Request.Builder()
+                .url(url)
+                .post(payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
+                .build()
+
+            val buffer = StringBuilder()
+            okHttpClient.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) {
+                    val errBody = response.body?.string().orEmpty()
+                    val parsedMsg = runCatching {
+                        JSONObject(errBody).getJSONObject("error").getString("message")
+                    }.getOrNull()
+                    return@withContext Result.failure(
+                        IllegalStateException(
+                            parsedMsg ?: "Personal API key request failed (HTTP ${response.code})."
+                        )
+                    )
+                }
+
+                val bodyStream = response.body?.byteStream()
+                    ?: return@withContext Result.failure(IllegalStateException("Empty response stream."))
+
+                BufferedReader(InputStreamReader(bodyStream, Charsets.UTF_8)).use { reader ->
+                    var line: String?
+                    while (reader.readLine().also { line = it } != null) {
+                        currentCoroutineContext().ensureActive()
+                        val trimmed = line.orEmpty().trim()
+                        if (!trimmed.startsWith("data:")) continue
+                        val jsonPart = trimmed.removePrefix("data:").trim()
+                        if (jsonPart.isEmpty() || jsonPart == "[DONE]") continue
+                        val chunkJson = runCatching { JSONObject(jsonPart) }.getOrNull() ?: continue
+                        val delta = extractTextFromSseChunk(chunkJson)
+                        if (delta.isNotEmpty()) {
+                            buffer.append(delta)
+                            withContext(Dispatchers.Main) {
+                                onPartialText(buffer.toString())
+                            }
+                        }
+                    }
+                }
+            }
+
+            val finalReply = buffer.toString().trim()
+            if (finalReply.isNotBlank()) {
+                Result.success(finalReply)
+            } else {
+                Result.failure(IllegalStateException("Gemini returned an empty response."))
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e(TAG, "Personal API key streaming failed", e)
+            Result.failure(IllegalStateException(e.localizedMessage ?: "Failed to connect with personal API key."))
+        }
+    }
+
+    private fun extractTextFromSseChunk(chunkJson: JSONObject): String {
+        val candidates = chunkJson.optJSONArray("candidates") ?: return ""
+        if (candidates.length() == 0) return ""
+        val parts = candidates.optJSONObject(0)
+            ?.optJSONObject("content")
+            ?.optJSONArray("parts") ?: return ""
+        val sb = StringBuilder()
+        for (i in 0 until parts.length()) {
+            val part = parts.optJSONObject(i) ?: continue
+            if (part.optBoolean("thought", false)) continue
+            sb.append(part.optString("text", ""))
+        }
+        return sb.toString()
+    }
+}
