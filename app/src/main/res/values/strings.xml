@@ -55,7 +55,7 @@
     <string name="settings_lang_auto">Auto (Bangla &amp; English)</string>
     <string name="settings_lang_bn">বাংলা (Bangla)</string>
     <string name="settings_lang_en">English</string>
-    <string name="settings_test_voice">Test Premika voice</string>
+    <string name="settings_test_voice">Test Maria voice</string>
     <string name="settings_privacy_section">Safety &amp; Privacy</string>
     <string name="settings_privacy_body">Monnaf AI only offers safe, legal, and caring help. It never asks for passwords or OTPs, never prescribes medicine, and refuses harmful requests. All chats and optional API keys stay strictly on your device.</string>
     <string name="settings_clear_all">Clear all chat histories</string>

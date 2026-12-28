@@ -106,6 +106,7 @@ fun ChatScreen(
     autoTtsEnabled: Boolean,
     languagePreference: LanguagePreference,
     isSpeaking: Boolean,
+    isSynthesizingSpeech: Boolean = false,
     speakingMessageId: Long?,
     isDictating: Boolean,
     dictationPartial: String,
@@ -228,6 +229,7 @@ fun ChatScreen(
                                 message = msg,
                                 persona = persona,
                                 isSpeakingThis = isSpeaking && speakingMessageId == msg.id,
+                                isSynthesizingThis = isSynthesizingSpeech && speakingMessageId == msg.id,
                                 onToggleSpeak = { onToggleMessageSpeak(msg) },
                                 onCopied = onCopied
                             )
@@ -424,7 +426,7 @@ private fun ChatGlassHeader(
                     )
                 }
                 Text(
-                    text = persona.statusLine,
+                    text = "${persona.voiceLabel} · ${persona.statusLine}",
                     style = MaterialTheme.typography.labelSmall,
                     color = TextMuted,
                     maxLines = 1,

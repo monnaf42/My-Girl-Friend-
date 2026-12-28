@@ -11,8 +11,17 @@ import com.example.data.ChatRepository
 import com.example.data.CompanionPersona
 import com.example.data.GeminiService
 import com.example.data.LanguagePreference
+import com.example.data.MemoryCategory
+import com.example.data.MemoryItem
+import com.example.data.MemoryRepository
 import com.example.data.MessageSender
+import com.example.data.SensitiveInfoGuard
 import com.example.data.SettingsStore
+import com.example.data.StyleCategory
+import com.example.data.StyleLearner
+import com.example.data.StyleNote
+import com.example.data.StyleRepository
+import com.example.voice.DirectVoiceRecorder
 import com.example.voice.GeminiLiveVoiceClient
 import com.example.voice.LiveSessionPhase
 import com.example.voice.SpeechToTextManager
@@ -35,6 +44,8 @@ private const val TAG = "MonnafViewModel"
 
 enum class AppDestination {
     CHAT,
+    MEMORY,
+    STYLE,
     SETTINGS
 }
 
@@ -62,11 +73,16 @@ data class MainUiState(
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class MonnafViewModel(application: Application) : AndroidViewModel(application) {
+    private val database = AppDatabase.getInstance(application)
     private val settingsStore = SettingsStore(application)
-    private val repository = ChatRepository(AppDatabase.getInstance(application).chatDao())
+    private val repository = ChatRepository(database.chatDao())
+    private val memoryRepository = MemoryRepository(database.memoryDao())
+    private val styleRepository = StyleRepository(database.styleDao())
+    private val styleLearner = StyleLearner(styleRepository)
     private val geminiService = GeminiService()
     private val ttsManager = VoiceBriefingManager(application)
     private val sttManager = SpeechToTextManager(application)
+    private val directRecorder = DirectVoiceRecorder()
 
     private var generationJob: Job? = null
     private var liveLoopJob: Job? = null
@@ -91,11 +107,27 @@ class MonnafViewModel(application: Application) : AndroidViewModel(application) 
             initialValue = emptyList()
         )
 
+    val memories: StateFlow<List<MemoryItem>> = memoryRepository.allMemories
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5_000),
+            initialValue = emptyList()
+        )
+
+    val styleNotes: StateFlow<List<StyleNote>> = styleRepository.allStyleNotes
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5_000),
+            initialValue = emptyList()
+        )
+
     val isSpeaking: StateFlow<Boolean> = ttsManager.isSpeaking
+    val isSynthesizingSpeech: StateFlow<Boolean> = ttsManager.isSynthesizing
     val speakingMessageId: StateFlow<Long?> = ttsManager.speakingMessageId
-    val isDictating: StateFlow<Boolean> = sttManager.isListening
+    val speakingAmplitude: StateFlow<Float> = ttsManager.audioAmplitude
+    val isDictating: StateFlow<Boolean> = directRecorder.isRecording
     val dictationPartial: StateFlow<String> = sttManager.partialText
-    val dictationRms: StateFlow<Float> = sttManager.rmsLevel
+    val dictationRms: StateFlow<Float> = directRecorder.amplitude
     val dictationError: StateFlow<String?> = sttManager.errorMessage
 
     private val liveWsClient = GeminiLiveVoiceClient(
@@ -162,6 +194,14 @@ class MonnafViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    fun openMemory() {
+        _uiState.update { it.copy(destination = AppDestination.MEMORY, errorBanner = null) }
+    }
+
+    fun openStyle() {
+        _uiState.update { it.copy(destination = AppDestination.STYLE, errorBanner = null) }
+    }
+
     fun openSettings() {
         _uiState.update { it.copy(destination = AppDestination.SETTINGS, errorBanner = null) }
     }
@@ -205,12 +245,53 @@ class MonnafViewModel(application: Application) : AndroidViewModel(application) 
                 val history = repository.getRecentHistory(persona.id, limit = 18)
                 repository.addMessage(persona.id, MessageSender.USER, text)
 
+                // Intercept explicit "মনে রাখো ..." / "remember ..." requests locally
+                when (val extracted = SensitiveInfoGuard.extractRememberFact(text)) {
+                    is SensitiveInfoGuard.RememberExtraction.Fact -> {
+                        val saved = memoryRepository.saveSafeMemory(
+                            rawContent = extracted.content,
+                            category = extracted.suggestedCategory
+                        )
+                        if (saved != null) {
+                            _uiState.update {
+                                it.copy(statusToast = "মনে রাখলাম: ${saved.content}")
+                            }
+                        } else {
+                            _uiState.update {
+                                it.copy(statusToast = "পাসওয়ার্ড, OTP বা গোপন কোড সেভ করা হয়নি।")
+                            }
+                        }
+                    }
+
+                    SensitiveInfoGuard.RememberExtraction.BlockedSensitive -> {
+                        _uiState.update {
+                            it.copy(statusToast = "পাসওয়ার্ড, OTP বা গোপন কোড সেভ করা হয়নি।")
+                        }
+                    }
+
+                    SensitiveInfoGuard.RememberExtraction.None -> Unit
+                }
+
+                // Learn the user's speaking style strictly on-device when enabled
+                if (currentSettings.learnStyleEnabled) {
+                    styleLearner.learnFromMessage(text)
+                }
+
+                val savedMemories = memoryRepository.getRecentMemories(limit = 25)
+                val savedStyle = if (currentSettings.learnStyleEnabled) {
+                    styleRepository.getTopStyleNotes(limit = 35)
+                } else {
+                    emptyList()
+                }
+
                 val result = geminiService.streamReply(
                     persona = persona,
                     languagePreference = currentSettings.languagePreference,
                     history = history,
                     userMessage = text,
                     customApiKey = currentSettings.customApiKey,
+                    memories = savedMemories,
+                    styleNotes = savedStyle,
                     voiceModeHint = false,
                     onPartialText = { partial ->
                         _uiState.update { it.copy(streamingText = partial) }
@@ -223,7 +304,12 @@ class MonnafViewModel(application: Application) : AndroidViewModel(application) 
                         it.copy(isGenerating = false, streamingText = "")
                     }
                     if (currentSettings.autoTtsEnabled) {
-                        ttsManager.speak(reply, persona, messageId = msgId)
+                        ttsManager.speak(
+                            text = reply,
+                            persona = persona,
+                            messageId = msgId,
+                            customApiKey = currentSettings.customApiKey
+                        )
                     }
                 }.onFailure { err ->
                     val message = err.localizedMessage ?: "Failed to get a response from Gemini."
@@ -259,13 +345,16 @@ class MonnafViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun toggleMessageSpeech(message: ChatMessage) {
-        if (speakingMessageId.value == message.id && isSpeaking.value) {
+        val active = speakingMessageId.value == message.id &&
+            (isSpeaking.value || isSynthesizingSpeech.value)
+        if (active) {
             ttsManager.stop()
         } else {
             ttsManager.speak(
                 text = message.content,
                 persona = _uiState.value.activePersona,
-                messageId = message.id
+                messageId = message.id,
+                customApiKey = settings.value.customApiKey
             )
         }
     }
@@ -301,32 +390,101 @@ class MonnafViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    fun testPremikaVoice() {
+    fun testPersonaVoice(persona: CompanionPersona) {
         val sample = when (settings.value.languagePreference) {
-            LanguagePreference.ENGLISH -> "Hey love, I am Premika! Have you eaten today? I am always here for you."
-            else -> "হ্যালো জান, আমি তোমার প্রেমিকা! আজ ঠিকমতো খেয়েছো তো? আমি সবসময় তোমার পাশেই আছি।"
+            LanguagePreference.ENGLISH -> persona.sampleVoiceEn
+            else -> persona.sampleVoiceBn
         }
-        ttsManager.speak(sample, CompanionPersona.PREMIKA)
+        ttsManager.speak(
+            text = sample,
+            persona = persona,
+            customApiKey = settings.value.customApiKey
+        )
     }
 
+    fun testPremikaVoice() = testPersonaVoice(CompanionPersona.PREMIKA)
+
     fun toggleDictation() {
-        if (isDictating.value) {
-            sttManager.stopListening()
-        } else {
-            ttsManager.stop()
-            sttManager.startListening(
-                languagePreference = settings.value.languagePreference,
-                onResult = { transcript ->
-                    val current = _uiState.value.inputText.trim()
-                    val merged = if (current.isEmpty()) transcript else "$current $transcript"
-                    _uiState.update { it.copy(inputText = merged) }
-                },
-                onError = { msg ->
-                    if (!msg.isNullOrBlank()) {
-                        _uiState.update { it.copy(errorBanner = msg) }
+        if (directRecorder.isRecording.value) {
+            directRecorder.finishNow()
+            return
+        }
+        ttsManager.stop()
+        sttManager.stopListening()
+        _uiState.update { it.copy(errorBanner = null) }
+
+        directRecorder.startListeningForUtterance(
+            onUtteranceReady = { wavBytes ->
+                sendVoiceMessageInChat(wavBytes)
+            },
+            onError = { msg ->
+                if (msg.isNotBlank()) {
+                    _uiState.update { it.copy(errorBanner = msg) }
+                }
+            }
+        )
+    }
+
+    private fun sendVoiceMessageInChat(wavBytes: ByteArray) {
+        if (_uiState.value.isGenerating) return
+        val persona = _uiState.value.activePersona
+        val currentSettings = settings.value
+
+        _uiState.update {
+            it.copy(
+                isGenerating = true,
+                streamingText = "",
+                errorBanner = null
+            )
+        }
+
+        generationJob?.cancel()
+        generationJob = viewModelScope.launch {
+            try {
+                val history = repository.getRecentHistory(persona.id, limit = 16)
+                repository.addMessage(persona.id, MessageSender.USER, "🎤 Voice message")
+
+                val savedMemories = memoryRepository.getRecentMemories(limit = 25)
+                val savedStyle = if (currentSettings.learnStyleEnabled) {
+                    styleRepository.getTopStyleNotes(limit = 35)
+                } else {
+                    emptyList()
+                }
+
+                val result = geminiService.streamAudioReply(
+                    persona = persona,
+                    languagePreference = currentSettings.languagePreference,
+                    history = history,
+                    wavBytes = wavBytes,
+                    customApiKey = currentSettings.customApiKey,
+                    memories = savedMemories,
+                    styleNotes = savedStyle,
+                    onPartialText = { partial ->
+                        _uiState.update { it.copy(streamingText = partial) }
+                    }
+                )
+
+                result.onSuccess { reply ->
+                    val msgId = repository.addMessage(persona.id, MessageSender.ASSISTANT, reply)
+                    _uiState.update { it.copy(isGenerating = false, streamingText = "") }
+                    // Always speak back immediately when the user sent a voice message
+                    ttsManager.speak(
+                        text = reply,
+                        persona = persona,
+                        messageId = msgId,
+                        customApiKey = currentSettings.customApiKey
+                    )
+                }.onFailure { err ->
+                    val message = err.localizedMessage ?: "Voice reply failed. Please try again."
+                    repository.addMessage(persona.id, MessageSender.ASSISTANT, message, isError = true)
+                    _uiState.update {
+                        it.copy(isGenerating = false, streamingText = "", errorBanner = message)
                     }
                 }
-            )
+            } catch (e: CancellationException) {
+                _uiState.update { it.copy(isGenerating = false, streamingText = "") }
+                throw e
+            }
         }
     }
 
@@ -363,11 +521,120 @@ class MonnafViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    // region Memory & Learn My Style
+
+    fun toggleLearnStyle() {
+        val next = !settings.value.learnStyleEnabled
+        viewModelScope.launch {
+            settingsStore.setLearnStyle(next)
+            _uiState.update {
+                it.copy(
+                    statusToast = if (next) {
+                        "Learn My Style enabled"
+                    } else {
+                        "Learn My Style paused"
+                    }
+                )
+            }
+        }
+    }
+
+    fun addMemory(content: String, category: MemoryCategory) {
+        viewModelScope.launch {
+            val saved = memoryRepository.saveSafeMemory(content, category)
+            _uiState.update {
+                it.copy(
+                    statusToast = if (saved != null) {
+                        "Memory saved on device"
+                    } else {
+                        "পাসওয়ার্ড, OTP বা গোপন কোড সেভ করা হয়নি।"
+                    }
+                )
+            }
+        }
+    }
+
+    fun updateMemory(item: MemoryItem, content: String, category: MemoryCategory) {
+        viewModelScope.launch {
+            val ok = memoryRepository.updateSafeMemory(item, content, category)
+            _uiState.update {
+                it.copy(
+                    statusToast = if (ok) {
+                        "Memory updated"
+                    } else {
+                        "পাসওয়ার্ড, OTP বা গোপন কোড সেভ করা হয়নি।"
+                    }
+                )
+            }
+        }
+    }
+
+    fun deleteMemory(item: MemoryItem) {
+        viewModelScope.launch {
+            memoryRepository.delete(item)
+            _uiState.update { it.copy(statusToast = "Memory deleted") }
+        }
+    }
+
+    fun clearAllMemories() {
+        viewModelScope.launch {
+            memoryRepository.clearAll()
+            _uiState.update { it.copy(statusToast = "All saved memories cleared") }
+        }
+    }
+
+    fun addStyleNote(category: StyleCategory, note: String) {
+        viewModelScope.launch {
+            val ok = styleRepository.upsertSafeObservation(category, note)
+            _uiState.update {
+                it.copy(
+                    statusToast = if (ok) {
+                        "Style note saved"
+                    } else {
+                        "পাসওয়ার্ড, OTP বা গোপন কোড সেভ করা হয়নি।"
+                    }
+                )
+            }
+        }
+    }
+
+    fun updateStyleNote(item: StyleNote, category: StyleCategory, note: String) {
+        viewModelScope.launch {
+            val ok = styleRepository.updateSafeNote(item, note, category)
+            _uiState.update {
+                it.copy(
+                    statusToast = if (ok) {
+                        "Style note updated"
+                    } else {
+                        "পাসওয়ার্ড, OTP বা গোপন কোড সেভ করা হয়নি।"
+                    }
+                )
+            }
+        }
+    }
+
+    fun deleteStyleNote(note: StyleNote) {
+        viewModelScope.launch {
+            styleRepository.delete(note)
+            _uiState.update { it.copy(statusToast = "Style note removed") }
+        }
+    }
+
+    fun clearAllStyleNotes() {
+        viewModelScope.launch {
+            styleRepository.clearAll()
+            _uiState.update { it.copy(statusToast = "Learned style reset") }
+        }
+    }
+
+    // endregion
+
     // region Live Voice Assistant
 
     fun openLiveVoice() {
         ttsManager.stop()
         sttManager.stopListening()
+        directRecorder.cancel()
         val hasPersonalKey = settings.value.hasCustomApiKey
         _uiState.update {
             it.copy(
@@ -391,6 +658,7 @@ class MonnafViewModel(application: Application) : AndroidViewModel(application) 
         liveLoopJob?.cancel()
         liveLoopJob = null
         liveWsClient.stop()
+        directRecorder.cancel()
         sttManager.stopListening()
         ttsManager.stop()
         _uiState.update {
@@ -403,6 +671,7 @@ class MonnafViewModel(application: Application) : AndroidViewModel(application) 
         if (_uiState.value.liveVoice.isOpen) {
             liveLoopJob?.cancel()
             liveWsClient.stop()
+            directRecorder.cancel()
             sttManager.stopListening()
             ttsManager.stop()
             _uiState.update {
@@ -416,6 +685,21 @@ class MonnafViewModel(application: Application) : AndroidViewModel(application) 
                 )
             }
             startLiveVoiceSession()
+        }
+    }
+
+    fun interruptAndListenNow() {
+        if (!liveVoiceActive || _uiState.value.liveVoice.usingNativeWebSocket) return
+        if (directRecorder.isRecording.value) {
+            // Finish current utterance early so Gemini replies right now!
+            directRecorder.finishNow()
+        } else {
+            liveLoopJob?.cancel()
+            ttsManager.stop()
+            _uiState.update {
+                it.copy(liveVoice = it.liveVoice.copy(isMuted = false, error = null))
+            }
+            beginHandsFreeListenCycle()
         }
     }
 
@@ -434,6 +718,7 @@ class MonnafViewModel(application: Application) : AndroidViewModel(application) 
             liveWsClient.setMuted(nextMuted)
         } else {
             if (nextMuted) {
+                directRecorder.cancel()
                 sttManager.stopListening()
                 ttsManager.stop()
             } else if (liveVoiceActive) {
@@ -448,33 +733,22 @@ class MonnafViewModel(application: Application) : AndroidViewModel(application) 
         liveVoiceActive = true
 
         if (currentSettings.hasCustomApiKey) {
-            // Mode A: Real-time bidirectional PCM audio via Gemini Live API WebSocket
             liveWsClient.start(
                 apiKey = currentSettings.customApiKey,
                 persona = persona,
                 languagePreference = currentSettings.languagePreference
             )
         } else {
-            // Mode B: Keyless Firebase AI Logic continuous hands-free voice loop
-            liveLoopJob = viewModelScope.launch {
-                val greeting = when (currentSettings.languagePreference) {
-                    LanguagePreference.ENGLISH -> persona.welcomeEn
-                    else -> persona.welcomeBn
-                }
-                _uiState.update {
-                    it.copy(
-                        liveVoice = it.liveVoice.copy(
-                            phase = LiveSessionPhase.SPEAKING,
-                            assistantTranscript = greeting
-                        )
+            // Start listening IMMEDIATELY so the user can speak right away with zero delay!
+            _uiState.update {
+                it.copy(
+                    liveVoice = it.liveVoice.copy(
+                        phase = LiveSessionPhase.LISTENING,
+                        assistantTranscript = "${persona.banglaName}: কথা বলুন, আমি শুনছি…"
                     )
-                }
-                ttsManager.speak(greeting, persona) {
-                    if (liveVoiceActive && !_uiState.value.liveVoice.isMuted) {
-                        beginHandsFreeListenCycle()
-                    }
-                }
+                )
             }
+            beginHandsFreeListenCycle()
         }
     }
 
@@ -490,24 +764,23 @@ class MonnafViewModel(application: Application) : AndroidViewModel(application) 
             )
         }
 
-        sttManager.startListening(
-            languagePreference = settings.value.languagePreference,
-            onResult = { spokenText ->
-                if (!liveVoiceActive) return@startListening
+        directRecorder.startListeningForUtterance(
+            onUtteranceReady = { wavBytes ->
+                if (!liveVoiceActive || _uiState.value.liveVoice.isMuted) return@startListeningForUtterance
                 _uiState.update {
                     it.copy(
                         liveVoice = it.liveVoice.copy(
                             phase = LiveSessionPhase.THINKING,
-                            userTranscript = spokenText,
+                            userTranscript = "আপনার কথা শুনলাম…",
                             assistantTranscript = ""
                         )
                     )
                 }
-                respondInLiveVoiceLoop(spokenText)
+                respondInLiveVoiceAudio(wavBytes)
             },
             onError = { err ->
-                if (!liveVoiceActive || _uiState.value.liveVoice.isMuted) return@startListening
-                if (err != null && err.contains("permission", ignoreCase = true)) {
+                if (!liveVoiceActive || _uiState.value.liveVoice.isMuted) return@startListeningForUtterance
+                if (err.isNotBlank()) {
                     _uiState.update {
                         it.copy(
                             liveVoice = it.liveVoice.copy(
@@ -517,9 +790,8 @@ class MonnafViewModel(application: Application) : AndroidViewModel(application) 
                         )
                     }
                 } else {
-                    // Gently resume listening on silence or transient hiccup
                     viewModelScope.launch {
-                        delay(500)
+                        delay(180)
                         if (liveVoiceActive && !_uiState.value.liveVoice.isMuted) {
                             beginHandsFreeListenCycle()
                         }
@@ -529,27 +801,33 @@ class MonnafViewModel(application: Application) : AndroidViewModel(application) 
         )
     }
 
-    private fun respondInLiveVoiceLoop(spokenText: String) {
+    private fun respondInLiveVoiceAudio(wavBytes: ByteArray) {
         val persona = _uiState.value.activePersona
         val currentSettings = settings.value
 
         liveLoopJob?.cancel()
         liveLoopJob = viewModelScope.launch {
-            val history = repository.getRecentHistory(persona.id, limit = 12)
-            repository.addMessage(persona.id, MessageSender.USER, spokenText)
+            val history = repository.getRecentHistory(persona.id, limit = 10)
+            repository.addMessage(persona.id, MessageSender.USER, "🎤 Live voice")
 
-            val result = geminiService.streamReply(
+            val savedMemories = memoryRepository.getRecentMemories(limit = 25)
+            val savedStyle = if (currentSettings.learnStyleEnabled) {
+                styleRepository.getTopStyleNotes(limit = 35)
+            } else {
+                emptyList()
+            }
+
+            val result = geminiService.streamAudioReply(
                 persona = persona,
                 languagePreference = currentSettings.languagePreference,
                 history = history,
-                userMessage = spokenText,
-                customApiKey = "",
-                voiceModeHint = true,
+                wavBytes = wavBytes,
+                customApiKey = currentSettings.customApiKey,
+                memories = savedMemories,
+                styleNotes = savedStyle,
                 onPartialText = { partial ->
                     _uiState.update {
-                        it.copy(
-                            liveVoice = it.liveVoice.copy(assistantTranscript = partial)
-                        )
+                        it.copy(liveVoice = it.liveVoice.copy(assistantTranscript = partial))
                     }
                 }
             )
@@ -565,7 +843,12 @@ class MonnafViewModel(application: Application) : AndroidViewModel(application) 
                         )
                     )
                 }
-                ttsManager.speak(reply, persona, messageId = msgId) {
+                ttsManager.speak(
+                    text = reply,
+                    persona = persona,
+                    messageId = msgId,
+                    customApiKey = currentSettings.customApiKey
+                ) {
                     if (liveVoiceActive && !_uiState.value.liveVoice.isMuted) {
                         beginHandsFreeListenCycle()
                     }
@@ -575,10 +858,14 @@ class MonnafViewModel(application: Application) : AndroidViewModel(application) 
                 _uiState.update {
                     it.copy(
                         liveVoice = it.liveVoice.copy(
-                            phase = LiveSessionPhase.IDLE,
-                            error = err.localizedMessage ?: "Live reply failed."
+                            phase = LiveSessionPhase.LISTENING,
+                            error = err.localizedMessage ?: "আবার বলুন, শুনতে পাইনি।"
                         )
                     )
+                }
+                delay(700)
+                if (liveVoiceActive && !_uiState.value.liveVoice.isMuted) {
+                    beginHandsFreeListenCycle()
                 }
             }
         }
@@ -589,6 +876,7 @@ class MonnafViewModel(application: Application) : AndroidViewModel(application) 
     override fun onCleared() {
         liveVoiceActive = false
         liveWsClient.stop()
+        directRecorder.shutdown()
         ttsManager.shutdown()
         sttManager.shutdown()
         super.onCleared()

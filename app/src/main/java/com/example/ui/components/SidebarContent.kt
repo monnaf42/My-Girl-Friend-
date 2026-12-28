@@ -25,7 +25,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.Psychology
 import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material.icons.rounded.Style
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -36,6 +38,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -63,8 +66,12 @@ fun SidebarContent(
     activePersona: CompanionPersona,
     destination: AppDestination,
     hasCustomApiKey: Boolean,
+    memoryCount: Int = 0,
+    styleCount: Int = 0,
     onSelectPersona: (CompanionPersona) -> Unit,
     onOpenLiveVoice: () -> Unit,
+    onOpenMemory: () -> Unit = {},
+    onOpenStyle: () -> Unit = {},
     onOpenSettings: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -174,9 +181,42 @@ fun SidebarContent(
             }
         }
 
-        Spacer(modifier = Modifier.height(22.dp))
+        Spacer(modifier = Modifier.height(18.dp))
         HorizontalDivider(color = BorderSubtle)
         Spacer(modifier = Modifier.height(12.dp))
+
+        Text(
+            text = "PERSONALIZATION",
+            style = MaterialTheme.typography.labelSmall,
+            color = TextMuted,
+            modifier = Modifier.padding(start = 8.dp, bottom = 8.dp)
+        )
+
+        // Memory Row
+        val memorySelected = destination == AppDestination.MEMORY
+        SidebarToolRow(
+            icon = Icons.Rounded.Psychology,
+            title = "Memory • স্মৃতি",
+            subtitle = if (memoryCount == 0) "Say “মনে রাখো …”" else "$memoryCount saved on device",
+            selected = memorySelected,
+            badgeCount = memoryCount,
+            onClick = onOpenMemory,
+            testTag = "sidebar_memory_button"
+        )
+        Spacer(modifier = Modifier.height(6.dp))
+
+        // Style Row
+        val styleSelected = destination == AppDestination.STYLE
+        SidebarToolRow(
+            icon = Icons.Rounded.Style,
+            title = "My Style • স্টাইল",
+            subtitle = if (styleCount == 0) "Learns how you talk" else "$styleCount traits learned",
+            selected = styleSelected,
+            badgeCount = styleCount,
+            onClick = onOpenStyle,
+            testTag = "sidebar_style_button"
+        )
+        Spacer(modifier = Modifier.height(6.dp))
 
         // Settings Row
         val settingsSelected = destination == AppDestination.SETTINGS
@@ -247,6 +287,72 @@ fun SidebarContent(
                 style = MaterialTheme.typography.labelSmall,
                 color = TextMuted
             )
+        }
+    }
+}
+
+@Composable
+private fun SidebarToolRow(
+    icon: ImageVector,
+    title: String,
+    subtitle: String,
+    selected: Boolean,
+    badgeCount: Int,
+    onClick: () -> Unit,
+    testTag: String
+) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(if (selected) SurfaceElevated else Color.Transparent)
+            .border(
+                width = 1.dp,
+                color = if (selected) AccentPurple.copy(alpha = 0.55f) else Color.Transparent,
+                shape = RoundedCornerShape(14.dp)
+            )
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 12.dp)
+            .testTag(testTag)
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = if (selected) AccentPink else TextSecondary,
+            modifier = Modifier.size(22.dp)
+        )
+        Spacer(modifier = Modifier.width(12.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleSmall.copy(fontFamily = HindSiliguriFontFamily),
+                color = TextPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.labelSmall.copy(fontFamily = HindSiliguriFontFamily),
+                color = TextMuted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        if (badgeCount > 0) {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(50))
+                    .background(AccentPurple.copy(alpha = 0.25f))
+                    .padding(horizontal = 8.dp, vertical = 2.dp)
+            ) {
+                Text(
+                    text = if (badgeCount > 99) "99+" else badgeCount.toString(),
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                    color = AccentPink
+                )
+            }
         }
     }
 }

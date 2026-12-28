@@ -30,6 +30,7 @@ private val Context.monnafDataStore: DataStore<Preferences> by preferencesDataSt
 
 data class AppSettings(
     val autoTtsEnabled: Boolean = false,
+    val learnStyleEnabled: Boolean = true,
     val languagePreference: LanguagePreference = LanguagePreference.AUTO,
     val customApiKey: String = "",
     val hasCustomApiKey: Boolean = false,
@@ -39,6 +40,7 @@ data class AppSettings(
 class SettingsStore(private val context: Context) {
     private object Keys {
         val AUTO_TTS = booleanPreferencesKey("auto_tts_enabled")
+        val LEARN_STYLE = booleanPreferencesKey("learn_style_enabled")
         val LANGUAGE = stringPreferencesKey("language_preference")
         val ENCRYPTED_API_KEY = stringPreferencesKey("encrypted_gemini_api_key")
         val LAST_PERSONA = stringPreferencesKey("last_persona_id")
@@ -49,6 +51,7 @@ class SettingsStore(private val context: Context) {
         val decryptedKey = if (encryptedKey.isNotBlank()) decrypt(encryptedKey) else ""
         AppSettings(
             autoTtsEnabled = prefs[Keys.AUTO_TTS] ?: false,
+            learnStyleEnabled = prefs[Keys.LEARN_STYLE] ?: true,
             languagePreference = LanguagePreference.fromCode(
                 prefs[Keys.LANGUAGE] ?: LanguagePreference.AUTO.code
             ),
@@ -60,6 +63,10 @@ class SettingsStore(private val context: Context) {
 
     suspend fun setAutoTts(enabled: Boolean) {
         context.monnafDataStore.edit { it[Keys.AUTO_TTS] = enabled }
+    }
+
+    suspend fun setLearnStyle(enabled: Boolean) {
+        context.monnafDataStore.edit { it[Keys.LEARN_STYLE] = enabled }
     }
 
     suspend fun setLanguage(preference: LanguagePreference) {

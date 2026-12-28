@@ -25,6 +25,7 @@ import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.VolumeUp
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -61,6 +62,7 @@ fun MessageBubble(
     message: ChatMessage,
     persona: CompanionPersona,
     isSpeakingThis: Boolean,
+    isSynthesizingThis: Boolean = false,
     onToggleSpeak: () -> Unit,
     onCopied: () -> Unit,
     modifier: Modifier = Modifier
@@ -186,14 +188,22 @@ fun MessageBubble(
                             onClick = onToggleSpeak,
                             modifier = Modifier.testTag("tts_button_${message.id}")
                         ) {
-                            Icon(
-                                imageVector = if (isSpeakingThis) Icons.Rounded.Stop else Icons.Rounded.VolumeUp,
-                                contentDescription = stringResource(
-                                    if (isSpeakingThis) R.string.chat_stop_speak_desc else R.string.chat_speak_desc
-                                ),
-                                tint = if (isSpeakingThis) persona.accentEnd else TextSecondary,
-                                modifier = Modifier.size(18.dp)
-                            )
+                            if (isSynthesizingThis) {
+                                CircularProgressIndicator(
+                                    color = persona.accentEnd,
+                                    strokeWidth = 2.dp,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = if (isSpeakingThis) Icons.Rounded.Stop else Icons.Rounded.VolumeUp,
+                                    contentDescription = stringResource(
+                                        if (isSpeakingThis) R.string.chat_stop_speak_desc else R.string.chat_speak_desc
+                                    ),
+                                    tint = if (isSpeakingThis) persona.accentEnd else TextSecondary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
                         }
                         IconButton(
                             onClick = {

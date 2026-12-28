@@ -40,7 +40,9 @@ import com.example.ui.MonnafViewModel
 import com.example.ui.components.SidebarContent
 import com.example.ui.screens.ChatScreen
 import com.example.ui.screens.LiveVoiceOverlay
+import com.example.ui.screens.MemoryScreen
 import com.example.ui.screens.SettingsScreen
+import com.example.ui.screens.StyleScreen
 import com.example.ui.theme.MonnafTheme
 import kotlinx.coroutines.launch
 
@@ -71,8 +73,12 @@ private fun MonnafApp(viewModel: MonnafViewModel = viewModel()) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     val messages by viewModel.messages.collectAsStateWithLifecycle()
+    val memories by viewModel.memories.collectAsStateWithLifecycle()
+    val styleNotes by viewModel.styleNotes.collectAsStateWithLifecycle()
     val isSpeaking by viewModel.isSpeaking.collectAsStateWithLifecycle()
+    val isSynthesizingSpeech by viewModel.isSynthesizingSpeech.collectAsStateWithLifecycle()
     val speakingMessageId by viewModel.speakingMessageId.collectAsStateWithLifecycle()
+    val speakingAmplitude by viewModel.speakingAmplitude.collectAsStateWithLifecycle()
     val isDictating by viewModel.isDictating.collectAsStateWithLifecycle()
     val dictationPartial by viewModel.dictationPartial.collectAsStateWithLifecycle()
     val dictationRms by viewModel.dictationRms.collectAsStateWithLifecycle()
@@ -147,6 +153,7 @@ private fun MonnafApp(viewModel: MonnafViewModel = viewModel()) {
                     autoTtsEnabled = settings.autoTtsEnabled,
                     languagePreference = settings.languagePreference,
                     isSpeaking = isSpeaking,
+                    isSynthesizingSpeech = isSynthesizingSpeech,
                     speakingMessageId = speakingMessageId,
                     isDictating = isDictating,
                     dictationPartial = dictationPartial,
@@ -172,13 +179,33 @@ private fun MonnafApp(viewModel: MonnafViewModel = viewModel()) {
                     }
                 )
 
+                AppDestination.MEMORY -> MemoryScreen(
+                    memories = memories,
+                    onBack = { viewModel.backToChat() },
+                    onAddMemory = { content, category -> viewModel.addMemory(content, category) },
+                    onUpdateMemory = { item, content, category -> viewModel.updateMemory(item, content, category) },
+                    onDeleteMemory = { viewModel.deleteMemory(it) },
+                    onClearAll = { viewModel.clearAllMemories() }
+                )
+
+                AppDestination.STYLE -> StyleScreen(
+                    styleNotes = styleNotes,
+                    learnStyleEnabled = settings.learnStyleEnabled,
+                    onBack = { viewModel.backToChat() },
+                    onToggleLearnStyle = { viewModel.toggleLearnStyle() },
+                    onAddStyleNote = { category, note -> viewModel.addStyleNote(category, note) },
+                    onUpdateStyleNote = { item, category, note -> viewModel.updateStyleNote(item, category, note) },
+                    onDeleteStyleNote = { viewModel.deleteStyleNote(it) },
+                    onClearAll = { viewModel.clearAllStyleNotes() }
+                )
+
                 AppDestination.SETTINGS -> SettingsScreen(
                     settings = settings,
                     onBack = { viewModel.backToChat() },
                     onSaveApiKey = { viewModel.saveApiKey(it) },
                     onToggleAutoTts = { viewModel.toggleAutoTts() },
                     onSelectLanguage = { viewModel.setLanguagePreference(it) },
-                    onTestPremikaVoice = { viewModel.testPremikaVoice() },
+                    onTestPersonaVoice = { viewModel.testPersonaVoice(it) },
                     onClearAllChats = { viewModel.clearAllChats() }
                 )
             }
@@ -190,8 +217,12 @@ private fun MonnafApp(viewModel: MonnafViewModel = viewModel()) {
                     activePersona = uiState.activePersona,
                     destination = uiState.destination,
                     hasCustomApiKey = settings.hasCustomApiKey,
+                    memoryCount = memories.size,
+                    styleCount = styleNotes.size,
                     onSelectPersona = { viewModel.selectPersona(it) },
                     onOpenLiveVoice = requestLiveVoice,
+                    onOpenMemory = { viewModel.openMemory() },
+                    onOpenStyle = { viewModel.openStyle() },
                     onOpenSettings = { viewModel.openSettings() }
                 )
                 Box(modifier = Modifier.weight(1f)) {
@@ -206,6 +237,8 @@ private fun MonnafApp(viewModel: MonnafViewModel = viewModel()) {
                         activePersona = uiState.activePersona,
                         destination = uiState.destination,
                         hasCustomApiKey = settings.hasCustomApiKey,
+                        memoryCount = memories.size,
+                        styleCount = styleNotes.size,
                         onSelectPersona = { persona ->
                             scope.launch { drawerState.close() }
                             viewModel.selectPersona(persona)
@@ -213,6 +246,14 @@ private fun MonnafApp(viewModel: MonnafViewModel = viewModel()) {
                         onOpenLiveVoice = {
                             scope.launch { drawerState.close() }
                             requestLiveVoice()
+                        },
+                        onOpenMemory = {
+                            scope.launch { drawerState.close() }
+                            viewModel.openMemory()
+                        },
+                        onOpenStyle = {
+                            scope.launch { drawerState.close() }
+                            viewModel.openStyle()
                         },
                         onOpenSettings = {
                             scope.launch { drawerState.close() }
@@ -234,7 +275,7 @@ private fun MonnafApp(viewModel: MonnafViewModel = viewModel()) {
             val activeAmplitude = if (uiState.liveVoice.usingNativeWebSocket) {
                 uiState.liveVoice.amplitude
             } else {
-                if (isSpeaking) 0.55f else dictationRms
+                if (isSpeaking) speakingAmplitude else dictationRms
             }
 
             LiveVoiceOverlay(
@@ -248,6 +289,7 @@ private fun MonnafApp(viewModel: MonnafViewModel = viewModel()) {
                 },
                 onSwitchPersona = { viewModel.switchLivePersona(it) },
                 onToggleMute = { viewModel.toggleLiveMute() },
+                onInterruptOrSendNow = { viewModel.interruptAndListenNow() },
                 onEndSession = { viewModel.closeLiveVoice() }
             )
         }

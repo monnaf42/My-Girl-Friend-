@@ -64,8 +64,10 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.AppSettings
+import com.example.data.CompanionPersona
 import com.example.data.LanguagePreference
 import com.example.ui.components.AmbientSparkleBackdrop
+import com.example.ui.components.PersonaAvatar
 import com.example.ui.theme.AccentPink
 import com.example.ui.theme.AccentPurple
 import com.example.ui.theme.BorderBright
@@ -88,7 +90,7 @@ fun SettingsScreen(
     onSaveApiKey: (String) -> Unit,
     onToggleAutoTts: () -> Unit,
     onSelectLanguage: (LanguagePreference) -> Unit,
-    onTestPremikaVoice: () -> Unit,
+    onTestPersonaVoice: (CompanionPersona) -> Unit,
     onClearAllChats: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -333,21 +335,56 @@ fun SettingsScreen(
                     }
 
                     Spacer(modifier = Modifier.height(14.dp))
-                    OutlinedButton(
-                        onClick = onTestPremikaVoice,
-                        modifier = Modifier.testTag("settings_test_voice_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.VolumeUp,
-                            contentDescription = null,
-                            tint = AccentPink,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            text = stringResource(R.string.settings_test_voice),
-                            color = TextPrimary
-                        )
+                    Text(
+                        text = "Character Voices (Gemini Neural HD)",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = TextSecondary
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        CompanionPersona.entries.forEach { persona ->
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(SurfaceElevated)
+                                    .border(
+                                        1.dp,
+                                        persona.accentStart.copy(alpha = 0.35f),
+                                        RoundedCornerShape(14.dp)
+                                    )
+                                    .clickable { onTestPersonaVoice(persona) }
+                                    .padding(horizontal = 12.dp, vertical = 10.dp)
+                                    .testTag("settings_test_voice_${persona.id}")
+                            ) {
+                                PersonaAvatar(persona = persona, size = 34.dp, ringWidth = 1.5.dp)
+                                Spacer(modifier = Modifier.width(10.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "${persona.displayName} • ${persona.banglaName}",
+                                        style = MaterialTheme.typography.bodyMedium.copy(
+                                            fontWeight = FontWeight.SemiBold,
+                                            fontFamily = HindSiliguriFontFamily
+                                        ),
+                                        color = TextPrimary
+                                    )
+                                    Text(
+                                        text = "${persona.voiceLabelBn} (${persona.voiceLabel})",
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontFamily = HindSiliguriFontFamily
+                                        ),
+                                        color = persona.accentEnd
+                                    )
+                                }
+                                Icon(
+                                    imageVector = Icons.Rounded.VolumeUp,
+                                    contentDescription = "Preview ${persona.displayName} voice",
+                                    tint = persona.accentEnd,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                        }
                     }
                 }
 
@@ -402,7 +439,7 @@ fun SettingsScreen(
             titleContentColor = TextPrimary,
             textContentColor = TextSecondary,
             title = { Text("Clear all chats?") },
-            text = { Text("This deletes every saved conversation across Premika, Doctor, Teacher, and Account Helper on this device.") },
+            text = { Text("This deletes every saved conversation across Maria, Doctor, Teacher, and Account Helper on this device.") },
             confirmButton = {
                 TextButton(
                     onClick = {

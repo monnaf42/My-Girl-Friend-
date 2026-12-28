@@ -70,6 +70,7 @@ fun LiveVoiceOverlay(
     onRequestMicPermission: () -> Unit,
     onSwitchPersona: (CompanionPersona) -> Unit,
     onToggleMute: () -> Unit,
+    onInterruptOrSendNow: () -> Unit = {},
     onEndSession: () -> Unit
 ) {
     BackHandler(onBack = onEndSession)
@@ -273,14 +274,14 @@ fun LiveVoiceOverlay(
 
             // Controls Row
             Row(
-                horizontalArrangement = Arrangement.spacedBy(28.dp),
+                horizontalArrangement = Arrangement.spacedBy(22.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier.padding(bottom = 12.dp)
             ) {
                 Box(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
-                        .size(64.dp)
+                        .size(60.dp)
                         .clip(CircleShape)
                         .background(if (state.isMuted) ErrorSoft.copy(alpha = 0.22f) else SurfaceElevated)
                         .border(
@@ -295,14 +296,36 @@ fun LiveVoiceOverlay(
                         imageVector = if (state.isMuted) Icons.Rounded.MicOff else Icons.Rounded.Mic,
                         contentDescription = stringResource(R.string.live_mute_desc),
                         tint = if (state.isMuted) ErrorSoft else TextPrimary,
-                        modifier = Modifier.size(26.dp)
+                        modifier = Modifier.size(24.dp)
                     )
+                }
+
+                // Instant Send / Interrupt button for zero-delay conversation turns
+                if (!state.usingNativeWebSocket) {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(68.dp)
+                            .clip(CircleShape)
+                            .background(
+                                Brush.linearGradient(listOf(persona.accentStart, persona.accentEnd))
+                            )
+                            .clickable(enabled = hasMicPermission, onClick = onInterruptOrSendNow)
+                            .testTag("live_interrupt_button")
+                    ) {
+                        Icon(
+                            imageVector = if (state.phase == LiveSessionPhase.SPEAKING) Icons.Rounded.Mic else Icons.Rounded.Waves,
+                            contentDescription = "Send or interrupt",
+                            tint = TextPrimary,
+                            modifier = Modifier.size(28.dp)
+                        )
+                    }
                 }
 
                 Box(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
-                        .size(72.dp)
+                        .size(60.dp)
                         .clip(CircleShape)
                         .background(ErrorSoft)
                         .clickable(onClick = onEndSession)
@@ -312,7 +335,7 @@ fun LiveVoiceOverlay(
                         imageVector = Icons.Rounded.CallEnd,
                         contentDescription = stringResource(R.string.live_end_desc),
                         tint = DeepVoid,
-                        modifier = Modifier.size(30.dp)
+                        modifier = Modifier.size(26.dp)
                     )
                 }
             }

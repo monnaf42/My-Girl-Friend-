@@ -71,7 +71,6 @@ class SpeechToTextManager(context: Context) {
                 }
 
                 override fun onRmsChanged(rmsdB: Float) {
-                    // Normalize SpeechRecognizer RMS dB (~ -2..10) into 0..1 amplitude
                     val normalized = ((rmsdB + 2f) / 12f)
                     _rmsLevel.value = min(1f, max(0f, normalized))
                 }
@@ -87,12 +86,14 @@ class SpeechToTextManager(context: Context) {
                     _rmsLevel.value = 0f
                     val msg = when (error) {
                         SpeechRecognizer.ERROR_NO_MATCH,
-                        SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> null // benign silence
+                        SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> null
                         SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "Microphone permission required."
                         SpeechRecognizer.ERROR_NETWORK,
                         SpeechRecognizer.ERROR_NETWORK_TIMEOUT -> "Network needed for speech recognition."
                         SpeechRecognizer.ERROR_AUDIO -> "Audio recording error."
                         SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> "Speech engine busy. Try again."
+                        SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED,
+                        SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE -> "Language pack unavailable."
                         else -> "Could not hear clearly. Please try again."
                     }
                     if (msg != null) {
@@ -111,13 +112,14 @@ class SpeechToTextManager(context: Context) {
                     val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                     val best = matches?.firstOrNull().orEmpty().trim()
                     _partialText.value = ""
-                    val cb = onFinalResult
+                    val resultCb = onFinalResult
+                    val errCb = onErrorCallback
                     onFinalResult = null
                     onErrorCallback = null
                     if (best.isNotEmpty()) {
-                        cb?.invoke(best)
+                        resultCb?.invoke(best)
                     } else {
-                        onErrorCallback?.invoke(null)
+                        errCb?.invoke(null)
                     }
                 }
 
@@ -138,13 +140,15 @@ class SpeechToTextManager(context: Context) {
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
                 putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
                 putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+                // Default AUTO to Bangla (bn-BD) which also recognizes common English words cleanly
                 val langTag = when (languagePreference) {
-                    LanguagePreference.BANGLA -> "bn-BD"
+                    LanguagePreference.BANGLA, LanguagePreference.AUTO -> "bn-BD"
                     LanguagePreference.ENGLISH -> "en-US"
-                    LanguagePreference.AUTO -> "en-US"
                 }
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE, langTag)
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, langTag)
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 900L)
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 750L)
             }
 
             runCatching {
