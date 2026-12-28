@@ -128,6 +128,8 @@ class MonnafViewModel(application: Application) : AndroidViewModel(application) 
     val isDictating: StateFlow<Boolean> = directRecorder.isRecording
     val dictationPartial: StateFlow<String> = sttManager.partialText
     val dictationRms: StateFlow<Float> = directRecorder.amplitude
+    val isSpeechDetected: StateFlow<Boolean> = directRecorder.hasDetectedSpeech
+    val noMicSignal: StateFlow<Boolean> = directRecorder.noMicSignal
     val dictationError: StateFlow<String?> = sttManager.errorMessage
 
     private val liveWsClient = GeminiLiveVoiceClient(
@@ -169,6 +171,23 @@ class MonnafViewModel(application: Application) : AndroidViewModel(application) 
             val persona = CompanionPersona.fromId(loaded.lastPersonaId)
             _personaIdFlow.value = persona.id
             _uiState.update { it.copy(activePersona = persona) }
+        }
+        viewModelScope.launch {
+            ttsManager.voiceNotice.collect { notice ->
+                if (!notice.isNullOrBlank()) {
+                    _uiState.update { state ->
+                        state.copy(
+                            statusToast = notice,
+                            liveVoice = if (state.liveVoice.isOpen) {
+                                state.liveVoice.copy(error = notice)
+                            } else {
+                                state.liveVoice
+                            }
+                        )
+                    }
+                    ttsManager.clearVoiceNotice()
+                }
+            }
         }
     }
 
@@ -357,6 +376,20 @@ class MonnafViewModel(application: Application) : AndroidViewModel(application) 
                 customApiKey = settings.value.customApiKey
             )
         }
+    }
+
+    fun speakWelcomeGreeting() {
+        val persona = _uiState.value.activePersona
+        val intro = if (settings.value.languagePreference == LanguagePreference.ENGLISH) {
+            persona.liveIntroEn
+        } else {
+            persona.liveIntroBn
+        }
+        ttsManager.speak(
+            text = intro,
+            persona = persona,
+            customApiKey = settings.value.customApiKey
+        )
     }
 
     fun toggleAutoTts() {
@@ -727,6 +760,102 @@ class MonnafViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    fun replayLiveIntro() {
+        if (!liveVoiceActive || _uiState.value.liveVoice.usingNativeWebSocket) return
+        liveLoopJob?.cancel()
+        directRecorder.cancel()
+        ttsManager.stop()
+        speakLiveIntroductionAndThenListen()
+    }
+
+    fun sendTextInLiveVoice(rawText: String) {
+        val text = rawText.trim()
+        if (text.isEmpty() || !liveVoiceActive) return
+        val persona = _uiState.value.activePersona
+        val currentSettings = settings.value
+
+        liveLoopJob?.cancel()
+        directRecorder.cancel()
+        ttsManager.stop()
+
+        _uiState.update {
+            it.copy(
+                liveVoice = it.liveVoice.copy(
+                    phase = LiveSessionPhase.THINKING,
+                    isMuted = false,
+                    userTranscript = text,
+                    assistantTranscript = "",
+                    error = null
+                )
+            )
+        }
+
+        liveLoopJob = viewModelScope.launch {
+            val history = repository.getRecentHistory(persona.id, limit = 10)
+            repository.addMessage(persona.id, MessageSender.USER, text)
+
+            if (currentSettings.learnStyleEnabled) {
+                styleLearner.learnFromMessage(text)
+            }
+            val savedMemories = memoryRepository.getRecentMemories(limit = 25)
+            val savedStyle = if (currentSettings.learnStyleEnabled) {
+                styleRepository.getTopStyleNotes(limit = 35)
+            } else {
+                emptyList()
+            }
+
+            val result = geminiService.streamReply(
+                persona = persona,
+                languagePreference = currentSettings.languagePreference,
+                history = history,
+                userMessage = text,
+                customApiKey = currentSettings.customApiKey,
+                memories = savedMemories,
+                styleNotes = savedStyle,
+                voiceModeHint = true,
+                onPartialText = { partial ->
+                    _uiState.update {
+                        it.copy(liveVoice = it.liveVoice.copy(assistantTranscript = partial))
+                    }
+                }
+            )
+
+            result.onSuccess { reply ->
+                if (!liveVoiceActive) return@onSuccess
+                val msgId = repository.addMessage(persona.id, MessageSender.ASSISTANT, reply)
+                _uiState.update {
+                    it.copy(
+                        liveVoice = it.liveVoice.copy(
+                            phase = LiveSessionPhase.SPEAKING,
+                            assistantTranscript = reply
+                        )
+                    )
+                }
+                ttsManager.speak(
+                    text = reply,
+                    persona = persona,
+                    messageId = msgId,
+                    customApiKey = currentSettings.customApiKey
+                ) {
+                    if (liveVoiceActive && !_uiState.value.liveVoice.isMuted) {
+                        beginHandsFreeListenCycle()
+                    }
+                }
+            }.onFailure { err ->
+                if (!liveVoiceActive) return@onFailure
+                _uiState.update {
+                    it.copy(
+                        liveVoice = it.liveVoice.copy(
+                            phase = LiveSessionPhase.LISTENING,
+                            error = err.localizedMessage ?: "উত্তর আনা যায়নি। আবার চেষ্টা করুন।"
+                        )
+                    )
+                }
+                beginHandsFreeListenCycle()
+            }
+        }
+    }
+
     private fun startLiveVoiceSession() {
         val currentSettings = settings.value
         val persona = _uiState.value.activePersona
@@ -739,16 +868,40 @@ class MonnafViewModel(application: Application) : AndroidViewModel(application) 
                 languagePreference = currentSettings.languagePreference
             )
         } else {
-            // Start listening IMMEDIATELY so the user can speak right away with zero delay!
-            _uiState.update {
-                it.copy(
-                    liveVoice = it.liveVoice.copy(
-                        phase = LiveSessionPhase.LISTENING,
-                        assistantTranscript = "${persona.banglaName}: কথা বলুন, আমি শুনছি…"
-                    )
+            // Always greet and introduce the character aloud first, then listen automatically!
+            speakLiveIntroductionAndThenListen()
+        }
+    }
+
+    private fun speakLiveIntroductionAndThenListen() {
+        if (!liveVoiceActive) return
+        val persona = _uiState.value.activePersona
+        val currentSettings = settings.value
+        val intro = if (currentSettings.languagePreference == LanguagePreference.ENGLISH) {
+            persona.liveIntroEn
+        } else {
+            persona.liveIntroBn
+        }
+
+        _uiState.update {
+            it.copy(
+                liveVoice = it.liveVoice.copy(
+                    phase = LiveSessionPhase.SPEAKING,
+                    userTranscript = "",
+                    assistantTranscript = intro,
+                    error = null
                 )
+            )
+        }
+
+        ttsManager.speak(
+            text = intro,
+            persona = persona,
+            customApiKey = currentSettings.customApiKey
+        ) {
+            if (liveVoiceActive && !_uiState.value.liveVoice.isMuted) {
+                beginHandsFreeListenCycle()
             }
-            beginHandsFreeListenCycle()
         }
     }
 

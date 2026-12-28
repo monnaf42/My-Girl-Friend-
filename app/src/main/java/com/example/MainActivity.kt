@@ -82,6 +82,8 @@ private fun MonnafApp(viewModel: MonnafViewModel = viewModel()) {
     val isDictating by viewModel.isDictating.collectAsStateWithLifecycle()
     val dictationPartial by viewModel.dictationPartial.collectAsStateWithLifecycle()
     val dictationRms by viewModel.dictationRms.collectAsStateWithLifecycle()
+    val isSpeechDetected by viewModel.isSpeechDetected.collectAsStateWithLifecycle()
+    val noMicSignal by viewModel.noMicSignal.collectAsStateWithLifecycle()
 
     var hasMicPermission by remember {
         mutableStateOf(
@@ -176,7 +178,8 @@ private fun MonnafApp(viewModel: MonnafViewModel = viewModel()) {
                             context.getString(R.string.chat_copied_toast),
                             Toast.LENGTH_SHORT
                         ).show()
-                    }
+                    },
+                    onSpeakWelcome = { viewModel.speakWelcomeGreeting() }
                 )
 
                 AppDestination.MEMORY -> MemoryScreen(
@@ -283,6 +286,9 @@ private fun MonnafApp(viewModel: MonnafViewModel = viewModel()) {
                 state = uiState.liveVoice,
                 liveAmplitude = activeAmplitude,
                 hasMicPermission = hasMicPermission,
+                isSpeechDetected = isSpeechDetected,
+                noMicSignal = noMicSignal,
+                isSynthesizingSpeech = isSynthesizingSpeech,
                 onRequestMicPermission = {
                     pendingMicAction = "live"
                     micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
@@ -290,6 +296,8 @@ private fun MonnafApp(viewModel: MonnafViewModel = viewModel()) {
                 onSwitchPersona = { viewModel.switchLivePersona(it) },
                 onToggleMute = { viewModel.toggleLiveMute() },
                 onInterruptOrSendNow = { viewModel.interruptAndListenNow() },
+                onReplayIntro = { viewModel.replayLiveIntro() },
+                onSendTextPrompt = { viewModel.sendTextInLiveVoice(it) },
                 onEndSession = { viewModel.closeLiveVoice() }
             )
         }

@@ -124,6 +124,7 @@ fun ChatScreen(
     onRetry: () -> Unit,
     onDismissError: () -> Unit,
     onCopied: () -> Unit,
+    onSpeakWelcome: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val listState = rememberLazyListState()
@@ -211,6 +212,7 @@ fun ChatScreen(
                         persona = persona,
                         languagePreference = languagePreference,
                         onPromptClick = { onSend(it) },
+                        onSpeakWelcome = onSpeakWelcome,
                         modifier = Modifier
                             .fillMaxSize()
                             .widthIn(max = 680.dp)
@@ -310,9 +312,9 @@ fun ChatScreen(
                     )
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
-                        text = dictationPartial.ifBlank { stringResource(R.string.chat_listening) },
+                        text = dictationPartial.ifBlank { "শুনছি… কথা বলুন (পাঠাতে স্টপ বাটনে ট্যাপ করুন)" },
                         style = MaterialTheme.typography.bodySmall.copy(
-                            fontFamily = fontFamilyForText(dictationPartial)
+                            fontFamily = HindSiliguriFontFamily
                         ),
                         color = TextPrimary,
                         maxLines = 2,
@@ -500,6 +502,7 @@ private fun WelcomePersonaState(
     persona: CompanionPersona,
     languagePreference: LanguagePreference,
     onPromptClick: (String) -> Unit,
+    onSpeakWelcome: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val greeting = when (languagePreference) {
@@ -563,7 +566,40 @@ private fun WelcomePersonaState(
             )
         }
 
-        Spacer(modifier = Modifier.height(20.dp))
+        Spacer(modifier = Modifier.height(12.dp))
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier
+                .clip(RoundedCornerShape(50))
+                .background(persona.accentStart.copy(alpha = 0.2f))
+                .border(
+                    1.dp,
+                    Brush.horizontalGradient(listOf(persona.accentStart, persona.accentEnd)),
+                    RoundedCornerShape(50)
+                )
+                .clickable(onClick = onSpeakWelcome)
+                .padding(horizontal = 16.dp, vertical = 10.dp)
+                .testTag("welcome_speak_intro_button")
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.VolumeUp,
+                contentDescription = "Listen to introduction",
+                tint = persona.accentEnd,
+                modifier = Modifier.size(18.dp)
+            )
+            Spacer(modifier = Modifier.width(8.dp))
+            Text(
+                text = if (languagePreference == LanguagePreference.ENGLISH) {
+                    "Hear ${persona.displayName} introduce"
+                } else {
+                    "${persona.banglaName}-এর পরিচয় শুনুন"
+                },
+                style = MaterialTheme.typography.labelLarge.copy(fontFamily = HindSiliguriFontFamily),
+                color = TextPrimary
+            )
+        }
+
+        Spacer(modifier = Modifier.height(18.dp))
         FlowRow(
             horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
             verticalArrangement = Arrangement.spacedBy(8.dp),

@@ -19,21 +19,22 @@ import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
-import kotlin.math.abs
 import kotlin.math.min
 import kotlin.math.sqrt
 
 private const val TAG = "DirectVoiceRecorder"
 private const val SAMPLE_RATE = 16000
-private const val SILENCE_END_MS = 750L
+private const val BYTES_PER_MS = (SAMPLE_RATE * 2) / 1000 // 32 bytes/ms for 16-bit mono
+private const val SILENCE_END_MS = 850L
 private const val MAX_UTTERANCE_MS = 20_000L
-private const val MIN_SPEECH_MS = 220L
-private const val PRE_ROLL_BYTES = SAMPLE_RATE * 2 / 4 // 250ms pre-roll so first syllable isn't clipped
+private const val MIN_SPEECH_MS = 200L
+private const val PRE_ROLL_BYTES = SAMPLE_RATE * 2 / 3 // ~333ms pre-roll
+private const val ROLLING_BUFFER_BYTES = SAMPLE_RATE * 2 * 5 // 5s rolling buffer for manual send
+private const val DEAD_MIC_TIMEOUT_MS = 3_200L
 
 /**
- * Low-latency AudioRecord capture with automatic Voice Activity Detection (VAD).
- * Sends clean 16kHz mono WAV bytes directly to Gemini multimodal audio understanding,
- * supporting fluent Bangla, English, and mixed speech even when Android SpeechRecognizer fails.
+ * Low-latency AudioRecord capture with sensitive Voice Activity Detection (VAD)
+ * and a rolling fallback buffer so manual "Send Now" works even on soft/low-gain mics.
  */
 class DirectVoiceRecorder {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -55,6 +56,37 @@ class DirectVoiceRecorder {
     private val _hasDetectedSpeech = MutableStateFlow(false)
     val hasDetectedSpeech: StateFlow<Boolean> = _hasDetectedSpeech.asStateFlow()
 
+    private val _noMicSignal = MutableStateFlow(false)
+    val noMicSignal: StateFlow<Boolean> = _noMicSignal.asStateFlow()
+
+    @SuppressLint("MissingPermission")
+    private fun createAudioRecord(bufferSize: Int): AudioRecord? {
+        val sources = listOf(
+            MediaRecorder.AudioSource.VOICE_RECOGNITION,
+            MediaRecorder.AudioSource.MIC
+        )
+        for (source in sources) {
+            val rec = try {
+                AudioRecord(
+                    source,
+                    SAMPLE_RATE,
+                    AudioFormat.CHANNEL_IN_MONO,
+                    AudioFormat.ENCODING_PCM_16BIT,
+                    bufferSize
+                )
+            } catch (e: Exception) {
+                Log.w(TAG, "AudioRecord source=$source creation threw: ${e.localizedMessage}")
+                null
+            }
+            if (rec != null && rec.state == AudioRecord.STATE_INITIALIZED) {
+                Log.d(TAG, "AudioRecord initialized with source=$source buffer=$bufferSize")
+                return rec
+            }
+            runCatching { rec?.release() }
+        }
+        return null
+    }
+
     @SuppressLint("MissingPermission")
     fun startListeningForUtterance(
         onUtteranceReady: (ByteArray) -> Unit,
@@ -64,6 +96,7 @@ class DirectVoiceRecorder {
         finishRequested = false
         cancelRequested = false
         _hasDetectedSpeech.value = false
+        _noMicSignal.value = false
 
         captureJob = scope.launch {
             val minBuf = AudioRecord.getMinBufferSize(
@@ -79,26 +112,10 @@ class DirectVoiceRecorder {
             }
 
             val bufferSize = maxOf(minBuf * 2, 6400)
-            val record = try {
-                AudioRecord(
-                    MediaRecorder.AudioSource.MIC,
-                    SAMPLE_RATE,
-                    AudioFormat.CHANNEL_IN_MONO,
-                    AudioFormat.ENCODING_PCM_16BIT,
-                    bufferSize
-                )
-            } catch (e: Exception) {
-                Log.e(TAG, "AudioRecord creation failed", e)
+            val record = createAudioRecord(bufferSize)
+            if (record == null) {
                 withContext(Dispatchers.Main) {
-                    onError("Could not open microphone.")
-                }
-                return@launch
-            }
-
-            if (record.state != AudioRecord.STATE_INITIALIZED) {
-                record.release()
-                withContext(Dispatchers.Main) {
-                    onError("Microphone failed to initialize.")
+                    onError("Could not open microphone. Please check permission.")
                 }
                 return@launch
             }
@@ -107,36 +124,67 @@ class DirectVoiceRecorder {
             val pcmOut = ByteArrayOutputStream()
             val preRoll = ArrayDeque<ByteArray>()
             var preRollBytes = 0
+            val rollingBuffer = ArrayDeque<ByteArray>()
+            var rollingBytes = 0
             val chunk = ByteArray(1600) // ~50ms frame
 
             var speechStarted = false
             var speechStartMs = 0L
             var lastVoiceMs = 0L
-            var noiseFloorRms = 220.0
+            var noiseFloorRms = 120.0
             var calibrationFrames = 0
+            var maxObservedRms = 0.0
+            var deadMicNotified = false
             val sessionStartMs = System.currentTimeMillis()
 
             try {
                 record.startRecording()
+                if (record.recordingState != AudioRecord.RECORDSTATE_RECORDING) {
+                    withContext(Dispatchers.Main) {
+                        onError("Microphone could not start recording.")
+                    }
+                    return@launch
+                }
                 _isRecording.value = true
 
                 while (isActive && !cancelRequested) {
                     val read = record.read(chunk, 0, chunk.size)
-                    if (read <= 0) continue
+                    if (read <= 0) {
+                        if (read < 0) {
+                            Log.w(TAG, "AudioRecord.read returned error=$read")
+                            break
+                        }
+                        if (finishRequested) break
+                        continue
+                    }
 
                     val rms = computeRms(chunk, read)
-                    val normAmp = min(1f, (rms / 6500.0).toFloat())
+                    if (rms > maxObservedRms) maxObservedRms = rms
+                    // Map softly so quiet mics visibly move the visualizer
+                    val normAmp = min(1f, (rms / 2800.0).toFloat())
                     _amplitude.value = normAmp
 
                     val now = System.currentTimeMillis()
 
-                    // Adapt noise floor during first ~250ms before speech starts
-                    if (!speechStarted && calibrationFrames < 6) {
-                        noiseFloorRms = (noiseFloorRms * calibrationFrames + rms) / (calibrationFrames + 1)
+                    // Adapt noise floor gently during first ~250ms, capped so loud noise doesn't deafen VAD
+                    if (!speechStarted && calibrationFrames < 5) {
+                        noiseFloorRms = ((noiseFloorRms * calibrationFrames + rms) / (calibrationFrames + 1))
+                            .coerceAtMost(320.0)
                         calibrationFrames++
                     }
 
-                    val speechThreshold = maxOf(620.0, noiseFloorRms * 2.6)
+                    // Detect dead/unforwarded mic (strict zeros for > 3.2s, common in muted emulators)
+                    if (!deadMicNotified && !speechStarted && (now - sessionStartMs) >= DEAD_MIC_TIMEOUT_MS) {
+                        if (maxObservedRms < 4.0) {
+                            deadMicNotified = true
+                            _noMicSignal.value = true
+                            Log.w(TAG, "No microphone signal detected (maxRms=$maxObservedRms)")
+                        }
+                    } else if (rms >= 15.0 && _noMicSignal.value) {
+                        _noMicSignal.value = false
+                    }
+
+                    val speechThreshold = maxOf(180.0, noiseFloorRms * 1.9)
                     val isVoiceFrame = rms >= speechThreshold
 
                     if (!speechStarted) {
@@ -147,16 +195,30 @@ class DirectVoiceRecorder {
                             preRollBytes -= preRoll.removeFirst().size
                         }
 
+                        // Keep rolling 5s buffer so manual tap-to-send works even for soft speech
+                        rollingBuffer.addLast(copy)
+                        rollingBytes += read
+                        while (rollingBytes > ROLLING_BUFFER_BYTES && rollingBuffer.isNotEmpty()) {
+                            rollingBytes -= rollingBuffer.removeFirst().size
+                        }
+
                         if (isVoiceFrame) {
                             speechStarted = true
                             speechStartMs = now
                             lastVoiceMs = now
                             _hasDetectedSpeech.value = true
+                            _noMicSignal.value = false
                             while (preRoll.isNotEmpty()) {
                                 pcmOut.write(preRoll.removeFirst())
                             }
                             preRollBytes = 0
                         } else if (finishRequested) {
+                            // User manually pressed Send/Stop — flush rolling buffer if it has any real audio
+                            if (maxObservedRms >= 12.0 && rollingBytes >= BYTES_PER_MS * 350) {
+                                while (rollingBuffer.isNotEmpty()) {
+                                    pcmOut.write(rollingBuffer.removeFirst())
+                                }
+                            }
                             break
                         }
                     } else {
@@ -172,11 +234,6 @@ class DirectVoiceRecorder {
                             break
                         }
                     }
-
-                    // Safety timeout so an open session never leaks indefinitely on total silence
-                    if (!speechStarted && (now - sessionStartMs) > 30_000L && finishRequested) {
-                        break
-                    }
                 }
             } catch (e: Exception) {
                 Log.e(TAG, "Audio capture error", e)
@@ -190,7 +247,9 @@ class DirectVoiceRecorder {
                 _amplitude.value = 0f
                 _hasDetectedSpeech.value = false
                 runCatching {
-                    record.stop()
+                    if (record.recordingState == AudioRecord.RECORDSTATE_RECORDING) {
+                        record.stop()
+                    }
                     record.release()
                 }
                 if (audioRecord === record) audioRecord = null
@@ -199,13 +258,14 @@ class DirectVoiceRecorder {
             if (cancelRequested) return@launch
 
             val rawPcm = pcmOut.toByteArray()
-            if (rawPcm.size >= SAMPLE_RATE / 2) { // at least ~250ms of audio
+            if (rawPcm.size >= BYTES_PER_MS * 280) { // at least ~280ms of audio
+                Log.d(TAG, "Utterance captured: ${rawPcm.size} bytes, maxRms=${maxObservedRms.toInt()}")
                 val wav = wrapPcmInWav(rawPcm, SAMPLE_RATE)
                 withContext(Dispatchers.Main) {
                     onUtteranceReady(wav)
                 }
             } else {
-                // Restart gently if too short/no speech captured
+                // Nothing loud enough captured — let caller restart gently
                 withContext(Dispatchers.Main) {
                     onError("")
                 }
@@ -226,7 +286,9 @@ class DirectVoiceRecorder {
         audioRecord = null
         if (rec != null) {
             runCatching {
-                rec.stop()
+                if (rec.recordingState == AudioRecord.RECORDSTATE_RECORDING) {
+                    rec.stop()
+                }
                 rec.release()
             }
         }

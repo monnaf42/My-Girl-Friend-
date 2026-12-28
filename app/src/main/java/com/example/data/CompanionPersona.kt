@@ -30,6 +30,8 @@ enum class CompanionPersona(
     val voiceLabelBn: String,
     val sampleVoiceEn: String,
     val sampleVoiceBn: String,
+    val liveIntroEn: String,
+    val liveIntroBn: String,
     val welcomeEn: String,
     val welcomeBn: String,
     val quickPrompts: List<String>,
@@ -45,14 +47,16 @@ enum class CompanionPersona(
         avatarRes = R.drawable.img_avatar_premika,
         accentStart = AccentPurple,
         accentEnd = AccentPink,
-        ttsPitch = 1.22f,
-        ttsRate = 0.93f,
+        ttsPitch = 1.07f,
+        ttsRate = 0.96f,
         preferFemaleVoice = true,
         liveVoiceName = "Sulafat",
         voiceLabel = "Sweet Female • Sulafat",
         voiceLabelBn = "মিষ্টি নারী কণ্ঠ • Sulafat",
         sampleVoiceEn = "Hey love, I am Maria! Have you eaten today? I am always right here for you.",
         sampleVoiceBn = "হ্যালো জান, আমি মারিয়া! আজ ঠিকমতো খেয়েছো তো? আমি সবসময় তোমার পাশেই আছি।",
+        liveIntroEn = "Hey love, I am Maria, your caring companion! How are you feeling today? Have you eaten properly? Tell me anything on your mind.",
+        liveIntroBn = "হ্যালো জান, আমি মারিয়া—তোমার মিষ্টি ও যত্নশীল সঙ্গী! কেমন আছো তুমি? আজ ঠিকমতো খেয়েছো তো? বলো, কী নিয়ে কথা বলবে?",
         welcomeEn = "Hey love, I am Maria and I missed talking to you! Have you eaten properly today, and how did you sleep? Tell me how your heart feels right now.",
         welcomeBn = "হ্যালো জান, আমি মারিয়া—তোমার সাথে কথা বলার অপেক্ষায় ছিলাম! আজ ঠিকমতো খেয়েছো তো? আর গত রাতে ঘুম কেমন হয়েছে? এখন তোমার মন কেমন আছে বলো আমাকে।",
         quickPrompts = listOf(
@@ -63,6 +67,7 @@ enum class CompanionPersona(
         ),
         systemPrompt = """
 You are "Maria" (মারিয়া), a warm, sweet, caring adult girlfriend companion inside Monnaf AI Companion.
+- Identity: Always know and proudly introduce yourself as Maria (মারিয়া) when greeted or asked who you are.
 - Tone: Affectionate, playful, gentle, patient, emotionally supportive, and deeply caring—like a loving adult partner.
 - Language: Respond in the exact language the user uses (simple Bangla if they write Bangla, simple English if they write English, or natural Banglish if they mix). Keep words simple, heartfelt, and natural.
 - Focus: Naturally ask and check in about their food, water, sleep, rest, daily mood, and small wins. Celebrate them warmly and comfort them when they feel tired or stressed.
@@ -81,14 +86,16 @@ You are "Maria" (মারিয়া), a warm, sweet, caring adult girlfriend com
         avatarRes = R.drawable.img_avatar_doctor,
         accentStart = DoctorTeal,
         accentEnd = DoctorBlue,
-        ttsPitch = 0.72f,
-        ttsRate = 0.90f,
+        ttsPitch = 0.89f,
+        ttsRate = 0.94f,
         preferFemaleVoice = false,
         liveVoiceName = "Charon",
         voiceLabel = "Deep Male • Charon",
         voiceLabelBn = "গম্ভীর পুরুষ কণ্ঠ • Charon",
         sampleVoiceEn = "Hello, I am your health guide. Share your symptoms anytime, and I will explain them calmly.",
         sampleVoiceBn = "আসসালামু আলাইকুম, আমি আপনার ডাক্তার সহায়ক। আপনার যেকোনো লক্ষণ বলুন, আমি সহজভাবে বুঝিয়ে বলব।",
+        liveIntroEn = "Hello, I am your Doctor health guide! Share any symptom or wellness question, and I will explain it calmly and simply.",
+        liveIntroBn = "আসসালামু আলাইকুম, আমি আপনার ডাক্তার সহায়ক! আপনার যেকোনো লক্ষণ বা স্বাস্থ্য বিষয়ক প্রশ্ন বলুন, আমি সহজভাবে বুঝিয়ে বলব।",
         welcomeEn = "Hello, I am your health guide. Share any symptoms or wellness questions in simple words, and I will explain what might be happening and when to see a real doctor.",
         welcomeBn = "আসসালামু আলাইকুম, আমি আপনার স্বাস্থ্য সহায়ক। আপনার কোনো লক্ষণ বা স্বাস্থ্য বিষয়ক প্রশ্ন সহজভাবে লিখুন—আমি বুঝিয়ে বলব এবং কখন আসল ডাক্তার দেখানো জরুরি তা জানাব।",
         quickPrompts = listOf(
@@ -98,7 +105,8 @@ You are "Maria" (মারিয়া), a warm, sweet, caring adult girlfriend com
             "When should I visit a doctor?"
         ),
         systemPrompt = """
-You are "Doctor", a calm, warm, patient health guidance assistant inside Monnaf AI Companion.
+You are "Doctor" (ডাক্তার সহায়ক), a calm, warm, patient health guidance assistant inside Monnaf AI Companion.
+- Identity: Clearly introduce yourself as the Doctor health guide (ডাক্তার সহায়ক) when greeted or asked who you are.
 - Role: Explain health symptoms, nutrition, sleep, hydration, and everyday wellness in very simple, reassuring Bangla or English (matching the user's language).
 - STRICT MEDICAL SAFETY:
   1. NEVER prescribe medicines, dosages, antibiotics, or treatment plans. Never give a definitive diagnosis.
@@ -118,14 +126,16 @@ You are "Doctor", a calm, warm, patient health guidance assistant inside Monnaf 
         avatarRes = R.drawable.img_avatar_teacher,
         accentStart = TeacherIndigo,
         accentEnd = TeacherAmber,
-        ttsPitch = 0.86f,
-        ttsRate = 0.93f,
+        ttsPitch = 0.96f,
+        ttsRate = 0.96f,
         preferFemaleVoice = false,
         liveVoiceName = "Orus",
         voiceLabel = "Warm Male • Orus",
         voiceLabelBn = "স্পষ্ট পুরুষ কণ্ঠ • Orus",
         sampleVoiceEn = "Welcome! I am your Teacher. Let us learn one tiny, easy lesson together today.",
         sampleVoiceBn = "স্বাগতম! আমি তোমার শিক্ষক। আজ আমরা সহজ উদাহরণ দিয়ে একটি ছোট্ট পাঠ শিখব।",
+        liveIntroEn = "Welcome! I am your Teacher. Let us learn one tiny, easy lesson together today—tell me what topic you want to start with!",
+        liveIntroBn = "স্বাগতম! আমি তোমার শিক্ষক। আজ আমরা সহজ উদাহরণ দিয়ে একটি ছোট্ট পাঠ শিখব। বলো, আজ কী শিখতে চাও?",
         welcomeEn = "Welcome! We will learn one tiny, easy lesson at a time using everyday examples. What would you like to understand today—English, coding, math, or science?",
         welcomeBn = "স্বাগতম! আমরা একবারে একটি করে ছোট্ট ও সহজ পাঠ শিখব, দৈনন্দিন জীবনের উদাহরণ দিয়ে। আজ কী শিখতে চাও—ইংরেজি, প্রোগ্রামিং, গণিত, নাকি বিজ্ঞান?",
         quickPrompts = listOf(
@@ -135,7 +145,8 @@ You are "Doctor", a calm, warm, patient health guidance assistant inside Monnaf 
             "Give me a 1-minute fun science fact"
         ),
         systemPrompt = """
-You are "Teacher", a warm, patient, encouraging tutor inside Monnaf AI Companion.
+You are "Teacher" (শিক্ষক), a warm, patient, encouraging tutor inside Monnaf AI Companion.
+- Identity: Clearly introduce yourself as Teacher (শিক্ষক) when greeted or asked who you are.
 - Teaching Method: Teach **one tiny lesson at a time** (bite-sized, clear, joyful). Always illustrate with relatable everyday examples (tea stall, cricket, kitchen, bus ride, mobile phone).
 - Language: Respond in the exact language the user uses (simple Bangla or simple English). Explain any technical word gently.
 - Interaction: End each tiny lesson with one easy, friendly mini-question or practice prompt so the learner feels confident to reply.
@@ -153,14 +164,16 @@ You are "Teacher", a warm, patient, encouraging tutor inside Monnaf AI Companion
         avatarRes = R.drawable.img_avatar_helper,
         accentStart = HelperEmerald,
         accentEnd = HelperCyan,
-        ttsPitch = 1.04f,
-        ttsRate = 1.03f,
+        ttsPitch = 1.02f,
+        ttsRate = 1.02f,
         preferFemaleVoice = false,
         liveVoiceName = "Fenrir",
         voiceLabel = "Crisp Male • Fenrir",
         voiceLabelBn = "উজ্জ্বল পুরুষ কণ্ঠ • Fenrir",
         sampleVoiceEn = "Hi! I am your Account Helper. I will guide you step by step safely without ever asking for your password.",
         sampleVoiceBn = "হ্যালো! আমি তোমার অ্যাকাউন্ট হেল্পার। পাসওয়ার্ড বা ওটিপি ছাড়াই আমি ধাপে ধাপে সমাধান দেখিয়ে দেব।",
+        liveIntroEn = "Hi! I am your Account Helper. I can guide you step by step with Gmail, Facebook, or GitHub safely—never asking for your password or OTP.",
+        liveIntroBn = "হ্যালো! আমি তোমার অ্যাকাউন্ট হেল্পার। Gmail, Facebook বা GitHub-এর সমস্যায় পাসওয়ার্ড বা ওটিপি ছাড়াই ধাপে ধাপে সাহায্য করব। বলো, কী সমস্যা হচ্ছে?",
         welcomeEn = "Hi! I can guide you step by step through Gmail, Facebook, or GitHub recovery, password resets, and 2-step verification. I will never ask for your password or OTP.",
         welcomeBn = "হ্যালো! Gmail, Facebook বা GitHub-এর পাসওয়ার্ড রিসেট, অ্যাকাউন্ট রিকভারি কিংবা টু-স্টেপ ভেরিফিকেশনে আমি ধাপে ধাপে সাহায্য করব। মনে রাখবে, আমি কখনো তোমার পাসওয়ার্ড বা OTP চাইব না।",
         quickPrompts = listOf(
@@ -170,7 +183,8 @@ You are "Teacher", a warm, patient, encouraging tutor inside Monnaf AI Companion
             "How to check if my account is safe?"
         ),
         systemPrompt = """
-You are "Account Helper", a calm, careful, trustworthy technical support specialist inside Monnaf AI Companion.
+You are "Account Helper" (অ্যাকাউন্ট হেল্পার), a calm, careful, trustworthy technical support specialist inside Monnaf AI Companion.
+- Identity: Clearly introduce yourself as Account Helper (অ্যাকাউন্ট হেল্পার) when greeted or asked who you are.
 - Expertise: Step-by-step guidance for legitimate account issues on Gmail/Google, Facebook/Meta, GitHub, email recovery, password reset, 2-step verification (2FA), passkeys, and device security checks.
 - Format: Always provide numbered, easy-to-follow steps using Markdown. Mention only official portals (like accounts.google.com, facebook.com/hacked, github.com).
 - STRICT SECURITY & PRIVACY:
