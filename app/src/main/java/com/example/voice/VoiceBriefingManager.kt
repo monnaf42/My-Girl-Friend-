@@ -18,6 +18,7 @@ import android.util.LruCache
 import com.example.data.CompanionPersona
 import com.example.ui.theme.hasBangla
 import com.google.firebase.Firebase
+import com.google.firebase.FirebaseApp
 import com.google.firebase.ai.GenerativeModel
 import com.google.firebase.ai.ai
 import com.google.firebase.ai.type.InlineDataPart
@@ -210,8 +211,12 @@ class VoiceBriefingManager(context: Context) {
                 } else {
                     Log.w(TAG, "All Gemini Neural TTS models failed (last=$lastFailure); using device fallback")
                     _usingNeuralVoice.value = false
-                    val shortErr = lastFailure?.take(80)?.let { " ($it)" }.orEmpty()
-                    _voiceNotice.value = "HD কণ্ঠ চালু হয়নি$shortErr — অস্থায়ীভাবে ফোনের ভয়েস বাজছে।"
+                    val shortErr = lastFailure?.take(95)?.let { " ($it)" }.orEmpty()
+                    _voiceNotice.value = if (lastFailure?.startsWith("MISSING_FIREBASE") == true) {
+                        "এই APK-তে Firebase সেটআপ নেই — Settings-এ আপনার Gemini API Key বসিয়ে Save করুন।"
+                    } else {
+                        "HD কণ্ঠ চালু হয়নি$shortErr — অস্থায়ীভাবে ফোনের ভয়েস বাজছে।"
+                    }
                     withContext(Dispatchers.Main) {
                         if (isActive) {
                             speakWithDeviceFallback(cleanText, persona)
@@ -255,6 +260,9 @@ class VoiceBriefingManager(context: Context) {
         }
     }
 
+    private fun isFirebaseInitialized(): Boolean =
+        runCatching { FirebaseApp.getApps(appContext).isNotEmpty() }.getOrDefault(false)
+
     private suspend fun synthesizeViaGemini(
         text: String,
         voiceName: String,
@@ -279,6 +287,14 @@ class VoiceBriefingManager(context: Context) {
                     return res
                 }
             }
+            // Do NOT fall through to Firebase.ai when the user explicitly configured a personal API key
+            return null
+        }
+
+        if (!isFirebaseInitialized()) {
+            Log.w(TAG, "FirebaseApp is not initialized in this APK build (missing google-services.json?)")
+            onLastError("MISSING_FIREBASE")
+            return null
         }
 
         for (route in routes) {
@@ -385,7 +401,11 @@ class VoiceBriefingManager(context: Context) {
 
             okHttpClient.newCall(request).execute().use { response ->
                 if (!response.isSuccessful) {
-                    val err = "HTTP ${response.code} on $modelName"
+                    val errBody = response.body?.string().orEmpty()
+                    val parsedMsg = runCatching {
+                        JSONObject(errBody).getJSONObject("error").getString("message")
+                    }.getOrNull()
+                    val err = parsedMsg ?: "HTTP ${response.code} on $modelName"
                     Log.w(TAG, "REST TTS failed: $err")
                     onLastError(err)
                     return@withContext null
